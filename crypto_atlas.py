@@ -7,6 +7,7 @@ from pathlib import Path
 
 CERT_EXT={".pem",".crt",".cer",".der"}
 SSH_EXT={".pub"}
+PRIVATE_EXT={".key"}
 SKIP={".git","node_modules",".venv","venv","dist","build","__pycache__"}
 PRIVATE_MARKERS=(b"PRIVATE KEY",)
 
@@ -72,10 +73,12 @@ def inventory(root):
     if not openssl:result["warnings"].append("OpenSSL was not found; certificate and public-key parsing requires it.")
     for path in root.rglob("*"):
         if not path.is_file() or any(p in SKIP for p in path.parts):continue
-        if is_private(path):
+        ext=path.suffix.lower()
+        if ext not in CERT_EXT|SSH_EXT|PRIVATE_EXT:continue
+        if is_private(path) or ext in PRIVATE_EXT:
             result["skippedPrivateKeyFiles"]+=1
             continue
-        if path.suffix.lower() in CERT_EXT and openssl:
+        if ext in CERT_EXT and openssl:
             row=cert_record(path,openssl)
             if row:result["assets"].append(row)
             elif b"PUBLIC KEY" in path.read_bytes()[:4096]:
