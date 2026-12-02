@@ -27,3 +27,5 @@ CRYPTO-ATLAS inventories certificate and public-key files and applies a local ex
 
 Run `python3 -m unittest -v`. The tests cover UTC boundary inclusion, expiry and parse failures, day rounding, input bounds, filtering unrelated files, skipping private-key-looking files, JSON policy output, and CI exit behavior. GitHub Actions runs the standard-library test suite on Python 3.10 and 3.12. These are functional tests, not a security benchmark.
 
+© 2026 Puskar (Royalpuskar). No license grant is implied unless a `LICENSE` file is present.
+
