@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Inventory public cryptographic assets without outputting private-key material."""
 from __future__ import annotations
-import argparse, hashlib, json, re, shutil, subprocess
+import argparse, hashlib, json, math, re, shutil, subprocess, sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -90,19 +90,74 @@ def inventory(root):
     result["summary"]={"assets":len(result["assets"]),"expiredCertificates":sum(x.get("expired") is True for x in result["assets"]),"skippedPrivateKeyFiles":result["skippedPrivateKeyFiles"]}
     return result
 
-def main():
+def parse_expiry(value):
+    try:
+        return datetime.strptime(value, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+def expiry_findings(report, warn_days, now=None):
+    """Apply an explicit expiry window to an inventory, using one UTC snapshot."""
+    if not isinstance(warn_days, int) or isinstance(warn_days, bool) or not 0 <= warn_days <= 3650:
+        raise ValueError("warn_days must be an integer from 0 through 3650")
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    current = current.astimezone(timezone.utc)
+    findings = []
+    for asset in report.get("assets", []):
+        if asset.get("type") != "certificate":
+            continue
+        expiry = parse_expiry(asset.get("notAfter"))
+        if expiry is None:
+            findings.append({"path":asset.get("path"),"code":"expiry-unknown","severity":"unknown","daysRemaining":None})
+            continue
+        seconds = (expiry - current).total_seconds()
+        days_remaining = math.ceil(seconds / 86400)
+        if seconds <= 0:
+            findings.append({"path":asset.get("path"),"code":"certificate-expired","severity":"error","daysRemaining":days_remaining})
+        elif days_remaining <= warn_days:
+            findings.append({"path":asset.get("path"),"code":"certificate-expiring-soon","severity":"warning","daysRemaining":days_remaining})
+    findings.sort(key=lambda row: (row.get("path") or "", row["code"]))
+    return {"evaluatedAt":current.isoformat().replace("+00:00", "Z"),"warnExpiringWithinDays":warn_days,"findings":findings}
+
+def nonnegative_days(value):
+    try:
+        days=int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("must be an integer from 0 through 3650") from error
+    if str(days) != value or not 0 <= days <= 3650:
+        raise argparse.ArgumentTypeError("must be an integer from 0 through 3650")
+    return days
+
+def main(argv=None, now=None):
     ap=argparse.ArgumentParser(description="Inventory local certificates and public keys; private keys are skipped.")
     ap.add_argument("path",nargs="?",default=".",help="Directory to inventory")
     ap.add_argument("--json",action="store_true",help="Output JSON")
-    args=ap.parse_args();root=Path(args.path)
+    ap.add_argument("--warn-expiring-days",type=nonnegative_days,metavar="DAYS",help="Include certificate expiry findings within this UTC-day window (0-3650); unparsable expiry is reported as unknown")
+    ap.add_argument("--fail-on-findings",action="store_true",help="Exit with status 2 when the selected expiry policy reports any finding; requires --warn-expiring-days")
+    args=ap.parse_args(argv);root=Path(args.path)
     if not root.is_dir():ap.error("path must be a directory")
+    if args.fail_on_findings and args.warn_expiring_days is None:
+        ap.error("--fail-on-findings requires --warn-expiring-days")
     report=inventory(root)
-    if args.json:print(json.dumps(report,indent=2));return
-    print(f"CRYPTO-ATLAS · {report['summary']['assets']} public assets")
-    for asset in report["assets"]:
-        print(f"\n{asset['type']}: {asset['path']}")
-        for k in ("subject","issuer","notAfter","expired","sha256Fingerprint","bits","publicKeyBits","algorithm"):
-            if asset.get(k) is not None:print(f"  {k}: {asset[k]}")
-    print(f"\nSkipped files that appear to contain private keys: {report['summary']['skippedPrivateKeyFiles']}")
-    for w in report["warnings"]:print("Warning:",w)
-if __name__=="__main__":main()
+    if args.warn_expiring_days is not None:
+        report["expiryPolicy"]=expiry_findings(report,args.warn_expiring_days,now=now)
+    if args.json:print(json.dumps(report,indent=2))
+    else:
+        print(f"CRYPTO-ATLAS · {report['summary']['assets']} public assets")
+        for asset in report["assets"]:
+            print(f"\n{asset['type']}: {asset['path']}")
+            for k in ("subject","issuer","notAfter","expired","sha256Fingerprint","bits","publicKeyBits","algorithm"):
+                if asset.get(k) is not None:print(f"  {k}: {asset[k]}")
+        print(f"\nSkipped files that appear to contain private keys: {report['summary']['skippedPrivateKeyFiles']}")
+        for w in report["warnings"]:print("Warning:",w)
+        if "expiryPolicy" in report:
+            print(f"\nExpiry findings within {args.warn_expiring_days} days: {len(report['expiryPolicy']['findings'])}")
+            for finding in report["expiryPolicy"]["findings"]:
+                days=finding["daysRemaining"]
+                suffix=f" ({days} days remaining)" if days is not None else ""
+                print(f"  {finding['severity']}: {finding['code']} · {finding['path']}{suffix}")
+    return 2 if args.fail_on_findings and report["expiryPolicy"]["findings"] else 0
+if __name__=="__main__":sys.exit(main())
+
